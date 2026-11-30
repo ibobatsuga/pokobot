@@ -137,12 +137,19 @@ export function WahaQrConnector({
     [onConnected]
   );
 
-  // Initialize a fresh session ID when opening or switching to add new WhatsApp
+  // Initialize or refresh a session ID without spawning duplicate containers on repeated clicks
   const startNewQrFlow = useCallback(
     async (customLabel?: string) => {
       const label = (customLabel ?? deviceLabel).trim() || "WhatsApp Bisnis";
       const existingDevices = getSavedConnectedDevices();
-      const newSessId = existingDevices.length === 0 ? "default" : slugifySessionName(label);
+      // Reuse current sessionId if we are already in the middle of pairing (not WORKING),
+      // otherwise use "default" if no devices connected yet, or a deterministic slug
+      const newSessId =
+        sessionId && status !== "WORKING"
+          ? sessionId
+          : existingDevices.length === 0
+          ? "default"
+          : slugifySessionName(label);
       setSessionId(newSessId);
       setStatus("STARTING");
       setQrImageDataUrl(null);
@@ -158,7 +165,7 @@ export function WahaQrConnector({
 
       await fetchQr(newSessId, label);
     },
-    [deviceLabel, fetchQr]
+    [deviceLabel, fetchQr, sessionId, status]
   );
 
   useEffect(() => {
