@@ -6,6 +6,7 @@ export const USER_API_KEY_PREFIX = "pk_user_";
 export const UNLIMITED_USER_EMAILS = new Set([
   "ibobatsuga@gmail.com",
   "bikinjingleboongan@gmail.com",
+  "bikinjingleindonesia@gmail.com",
   "sundayspinc@gmail.com",
   "academy.indovoiceover@gmail.com",
   "warnosiswanto86@gmail.com",

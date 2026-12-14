@@ -2,10 +2,13 @@ import { NextRequest, NextResponse } from "next/server";
 import { SESSION_COOKIE_NAME, verifySessionToken, verifyUserApiKey } from "@/lib/session";
 import { scopeSessionForTenant } from "@/lib/tenant";
 
+export const maxDuration = 30;
+
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Requested-With",
+  "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
+  "Access-Control-Allow-Headers":
+    "Content-Type, Authorization, X-Api-Key, Mcp-Session-Id, Accept, X-Requested-With",
 };
 
 // PokoBot Native MCP Tools Definition
@@ -269,9 +272,18 @@ export async function POST(request: NextRequest) {
     );
   }
 
+  const hasId = Object.prototype.hasOwnProperty.call(body, "id");
   const { jsonrpc = "2.0", id = 1, method, params } = body;
 
   try {
+    // 0. JSON-RPC Notifications (e.g. notifications/initialized, notifications/cancelled)
+    if (typeof method === "string" && method.startsWith("notifications/")) {
+      if (!hasId) {
+        return new NextResponse(null, { status: 202, headers: CORS_HEADERS });
+      }
+      return NextResponse.json({ jsonrpc: "2.0", id, result: {} }, { headers: CORS_HEADERS });
+    }
+
     // 1. Initialize MCP Handshake
     if (method === "initialize") {
       return NextResponse.json(
@@ -317,7 +329,26 @@ export async function POST(request: NextRequest) {
       const toolArgs = params?.arguments || {};
 
       const cookieUser = await verifySessionToken(request.cookies.get(SESSION_COOKIE_NAME)?.value);
-      const apiKeyEmail = await verifyUserApiKey(request.headers.get("authorization"));
+      const rawAuthInput =
+        request.headers.get("authorization") ||
+        request.headers.get("x-api-key") ||
+        request.nextUrl.searchParams.get("apiKey") ||
+        request.nextUrl.searchParams.get("api_key");
+      const apiKeyEmail = await verifyUserApiKey(rawAuthInput);
+      const cleanedToken = (rawAuthInput || "").replace(/^Bearer\s+/i, "").trim();
+      if (cleanedToken.startsWith("pk_user_") && !apiKeyEmail) {
+        return NextResponse.json(
+          {
+            jsonrpc: "2.0",
+            id,
+            error: {
+              code: -32001,
+              message: "Unauthorized: Personal API Key (pk_user_...) tidak valid atau rusak.",
+            },
+          },
+          { status: 401, headers: CORS_HEADERS }
+        );
+      }
       const ownerEmail = (apiKeyEmail || cookieUser?.email || "").trim().toLowerCase();
 
       switch (toolName) {
@@ -347,15 +378,34 @@ export async function POST(request: NextRequest) {
                 "X-Owner-Email": ownerEmail,
               };
               if (process.env.WAHA_API_KEY) headers["X-Api-Key"] = process.env.WAHA_API_KEY;
-              const dispatchRes = await fetch(`${wahaUrl}/api/sendText`, {
-                method: "POST",
-                headers,
-                body: JSON.stringify({
-                  chatId,
-                  text: String(message),
-                  session: scopeSessionForTenant(ownerEmail, String(session || "default")),
-                }),
-              });
+              let dispatchRes: Response;
+              try {
+                dispatchRes = await fetch(`${wahaUrl}/api/sendText`, {
+                  method: "POST",
+                  headers,
+                  body: JSON.stringify({
+                    chatId,
+                    text: String(message),
+                    session: scopeSessionForTenant(ownerEmail, String(session || "default")),
+                  }),
+                  signal: AbortSignal.timeout(10000),
+                });
+              } catch (fetchErr: any) {
+                return NextResponse.json(
+                  {
+                    jsonrpc: "2.0",
+                    id,
+                    error: {
+                      code: -32000,
+                      message:
+                        fetchErr?.name === "TimeoutError" || fetchErr?.name === "AbortError"
+                          ? "Gateway WAHA timeout saat mengirim pesan WhatsApp."
+                          : "Gateway WAHA tidak dapat dihubungi.",
+                    },
+                  },
+                  { status: 504, headers: CORS_HEADERS }
+                );
+              }
               if (!dispatchRes.ok) {
                 const errJson = await dispatchRes.json().catch(() => ({}));
                 return NextResponse.json(
@@ -523,11 +573,30 @@ export async function POST(request: NextRequest) {
                 forwardPayload.asImage = true;
               }
 
-              const dispatchRes = await fetch(`${wahaUrl}/api/sendFile`, {
-                method: "POST",
-                headers,
-                body: JSON.stringify(forwardPayload),
-              });
+              let dispatchRes: Response;
+              try {
+                dispatchRes = await fetch(`${wahaUrl}/api/sendFile`, {
+                  method: "POST",
+                  headers,
+                  body: JSON.stringify(forwardPayload),
+                  signal: AbortSignal.timeout(22000),
+                });
+              } catch (fetchErr: any) {
+                return NextResponse.json(
+                  {
+                    jsonrpc: "2.0",
+                    id,
+                    error: {
+                      code: -32000,
+                      message:
+                        fetchErr?.name === "TimeoutError" || fetchErr?.name === "AbortError"
+                          ? "Gateway WAHA timeout saat memproses/mengirim file atau gambar."
+                          : "Gateway WAHA tidak dapat dihubungi.",
+                    },
+                  },
+                  { status: 504, headers: CORS_HEADERS }
+                );
+              }
 
               if (!dispatchRes.ok) {
                 const errJson = await dispatchRes.json().catch(() => ({}));
@@ -581,7 +650,10 @@ export async function POST(request: NextRequest) {
               };
               if (process.env.WAHA_API_KEY) headers["X-Api-Key"] = process.env.WAHA_API_KEY;
               const scoped = scopeSessionForTenant(ownerEmail, session);
-              const res = await fetch(`${wahaUrl}/api/${encodeURIComponent(scoped)}/chats?limit=${limit}`, { headers });
+              const res = await fetch(
+                `${wahaUrl}/api/${encodeURIComponent(scoped)}/chats?limit=${limit}`,
+                { headers, signal: AbortSignal.timeout(5000) }
+              );
               if (res.ok) {
                 const raw = await res.json();
                 if (Array.isArray(raw)) chats = raw.slice(0, limit);
