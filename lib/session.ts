@@ -11,6 +11,7 @@ export const UNLIMITED_USER_EMAILS = new Set([
   "academy.indovoiceover@gmail.com",
   "warnosiswanto86@gmail.com",
   "pnpstudio2026@gmail.com",
+  "hrd.timoho@gmail.com",
 ]);
 
 export function isUnlimitedUser(email?: string | null): boolean {
