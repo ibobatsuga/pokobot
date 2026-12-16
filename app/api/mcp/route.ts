@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { SESSION_COOKIE_NAME, verifySessionToken, verifyUserApiKey } from "@/lib/session";
 import { scopeSessionForTenant } from "@/lib/tenant";
+import { resolveNodeForDispatch } from "@/lib/wahaNodes";
 
 export const maxDuration = 30;
 
@@ -369,8 +370,9 @@ export async function POST(request: NextRequest) {
           }
 
           if (ownerEmail) {
-            const wahaUrl = (process.env.WAHA_BASE_URL || "").trim().replace(/\/+$/, "");
-            if (wahaUrl && !/^https?:\/\/(localhost|127\.0\.0\.1)/i.test(wahaUrl)) {
+            const scoped = scopeSessionForTenant(ownerEmail, String(session || "default"));
+            const wahaUrl = await resolveNodeForDispatch(ownerEmail, scoped);
+            if (wahaUrl) {
               const cleanedDigits = String(phone).replace(/[^0-9]/g, "");
               const chatId = String(phone).includes("@") ? String(phone) : `${cleanedDigits}@c.us`;
               const headers: Record<string, string> = {
@@ -386,7 +388,7 @@ export async function POST(request: NextRequest) {
                   body: JSON.stringify({
                     chatId,
                     text: String(message),
-                    session: scopeSessionForTenant(ownerEmail, String(session || "default")),
+                    session: scoped,
                   }),
                   signal: AbortSignal.timeout(10000),
                 });
@@ -549,8 +551,9 @@ export async function POST(request: NextRequest) {
           if (filename) resolvedFile.filename = String(filename);
 
           if (ownerEmail) {
-            const wahaUrl = (process.env.WAHA_BASE_URL || "").trim().replace(/\/+$/, "");
-            if (wahaUrl && !/^https?:\/\/(localhost|127\.0\.0\.1)/i.test(wahaUrl)) {
+            const scoped = scopeSessionForTenant(ownerEmail, session);
+            const wahaUrl = await resolveNodeForDispatch(ownerEmail, scoped);
+            if (wahaUrl) {
               const cleanedDigits = String(targetPhone).replace(/[^0-9]/g, "");
               const chatId = String(targetPhone).includes("@")
                 ? String(targetPhone)
@@ -564,7 +567,7 @@ export async function POST(request: NextRequest) {
               const forwardPayload: Record<string, any> = {
                 chatId,
                 file: resolvedFile,
-                session: scopeSessionForTenant(ownerEmail, session),
+                session: scoped,
               };
               if (caption) {
                 forwardPayload.caption = caption;
@@ -639,24 +642,26 @@ export async function POST(request: NextRequest) {
         case "pokobot_get_chats": {
           const limit = Math.min(Number(toolArgs.limit) || 5, 50);
           const session = String(toolArgs.session || "default");
-          const wahaUrl = (process.env.WAHA_BASE_URL || "").trim().replace(/\/+$/, "");
           let chats: any[] = [];
 
           // Strictly require authenticated ownerEmail before reading real WhatsApp chats
-          if (ownerEmail && wahaUrl && !/^https?:\/\/(localhost|127\.0\.0\.1)/i.test(wahaUrl)) {
+          if (ownerEmail) {
             try {
-              const headers: Record<string, string> = {
-                "X-Owner-Email": ownerEmail,
-              };
-              if (process.env.WAHA_API_KEY) headers["X-Api-Key"] = process.env.WAHA_API_KEY;
               const scoped = scopeSessionForTenant(ownerEmail, session);
-              const res = await fetch(
-                `${wahaUrl}/api/${encodeURIComponent(scoped)}/chats?limit=${limit}`,
-                { headers, signal: AbortSignal.timeout(5000) }
-              );
-              if (res.ok) {
-                const raw = await res.json();
-                if (Array.isArray(raw)) chats = raw.slice(0, limit);
+              const wahaUrl = await resolveNodeForDispatch(ownerEmail, scoped);
+              if (wahaUrl) {
+                const headers: Record<string, string> = {
+                  "X-Owner-Email": ownerEmail,
+                };
+                if (process.env.WAHA_API_KEY) headers["X-Api-Key"] = process.env.WAHA_API_KEY;
+                const res = await fetch(
+                  `${wahaUrl}/api/${encodeURIComponent(scoped)}/chats?limit=${limit}`,
+                  { headers, signal: AbortSignal.timeout(5000) }
+                );
+                if (res.ok) {
+                  const raw = await res.json();
+                  if (Array.isArray(raw)) chats = raw.slice(0, limit);
+                }
               }
             } catch {
               chats = [];

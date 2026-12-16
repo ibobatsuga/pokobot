@@ -6,6 +6,12 @@ import {
   scopeSessionForTenant,
   unscopeSessionForTenant,
 } from "@/lib/tenant";
+import {
+  fetchAllOwnerSessions,
+  getConfiguredWahaNodes,
+  getWahaApiKey,
+  resolveNodeForSessionAction,
+} from "@/lib/wahaNodes";
 
 export const maxDuration = 30;
 
@@ -56,8 +62,9 @@ function resolveWahaConfig(req: NextRequest, body?: any) {
   }
 
   // Strictly ignore external caller URL/Key overrides to prevent SSRF or credential hijacking
-  const rawUrl = (process.env.WAHA_BASE_URL || "").trim().replace(/\/+$/, "");
-  const apiKey = (process.env.WAHA_API_KEY || "").trim();
+  const nodes = getConfiguredWahaNodes();
+  const rawUrl = nodes[0] || "";
+  const apiKey = getWahaApiKey();
 
   if (!rawUrl) {
     return {
@@ -158,33 +165,26 @@ export async function GET(req: NextRequest) {
 
       const ownerEmail = user.email.toLowerCase();
       const prefix = getTenantPrefix(ownerEmail);
-      const headers = buildWahaHeaders(apiKey, {}, ownerEmail);
-      const res = await fetchWithTimeout(
-        `${wahaUrl}/api/sessions?all=true&owner=${encodeURIComponent(ownerEmail)}`,
-        { headers }
-      );
-      if (!res.ok) {
-        const errText = await res.text();
+      const { sessions: rawList, errors, responsiveNodes } = await fetchAllOwnerSessions(ownerEmail, 8000);
+      if (responsiveNodes.length === 0 && errors.length > 0) {
         return NextResponse.json(
           {
             configured: true,
             connected: false,
-            error: `Gateway merespons ${res.status}: ${errText.slice(0, 150)}`,
+            error: `Gateway merespons error: ${errors[0].slice(0, 150)}`,
             sessions: [],
           },
           { status: 200, headers: CORS_HEADERS }
         );
       }
 
-      const data = await res.json();
-      const rawList = Array.isArray(data) ? data : [];
       const sessions = rawList
         .filter((s: any) => {
           const itemOwner = String(s?.owner || "").toLowerCase();
           const itemName = String(s?.name || "");
           return itemOwner === ownerEmail || itemName.startsWith(prefix);
         })
-        .map((s: any) => ({
+        .map(({ _nodeUrl, ...s }: any) => ({
           ...s,
           name: unscopeSessionForTenant(ownerEmail, String(s.name || "")),
         }));
@@ -216,12 +216,13 @@ export async function GET(req: NextRequest) {
       const scopedSession = scopeSessionForTenant(ownerEmail, session);
       const cleanSessionName = unscopeSessionForTenant(ownerEmail, scopedSession);
       const headers = buildWahaHeaders(apiKey, {}, ownerEmail);
+      const targetNodeUrl = (await resolveNodeForSessionAction(ownerEmail, scopedSession, "qr")) || wahaUrl;
 
       let sessionStatus = "STOPPED";
       let sessionInfo: any = null;
 
       const infoRes = await fetchWithTimeout(
-        `${wahaUrl}/api/sessions/${encodeURIComponent(scopedSession)}?owner=${encodeURIComponent(ownerEmail)}`,
+        `${targetNodeUrl}/api/sessions/${encodeURIComponent(scopedSession)}?owner=${encodeURIComponent(ownerEmail)}`,
         { headers }
       );
 
@@ -247,7 +248,7 @@ export async function GET(req: NextRequest) {
         sessionStatus = sessionInfo?.status || "STOPPED";
       } else if (infoRes.status === 404) {
         const origin = req.nextUrl.origin;
-        const createRes = await fetchWithTimeout(`${wahaUrl}/api/sessions`, {
+        const createRes = await fetchWithTimeout(`${targetNodeUrl}/api/sessions`, {
           method: "POST",
           headers: buildWahaHeaders(apiKey, { "Content-Type": "application/json" }, ownerEmail),
           body: JSON.stringify({
@@ -290,7 +291,7 @@ export async function GET(req: NextRequest) {
       let qrRes: Response | null = null;
       try {
         qrRes = await fetchWithTimeout(
-          `${wahaUrl}/api/${encodeURIComponent(scopedSession)}/auth/qr?format=image&owner=${encodeURIComponent(ownerEmail)}`,
+          `${targetNodeUrl}/api/${encodeURIComponent(scopedSession)}/auth/qr?format=image&owner=${encodeURIComponent(ownerEmail)}`,
           { headers },
           8000
         );
@@ -454,10 +455,16 @@ export async function POST(req: NextRequest) {
     const ownerEmail = user.email.toLowerCase();
     const scopedSession = scopeSessionForTenant(ownerEmail, session);
     const headers = buildWahaHeaders(apiKey, { "Content-Type": "application/json" }, ownerEmail);
+    const targetNodeUrl =
+      (await resolveNodeForSessionAction(
+        ownerEmail,
+        scopedSession,
+        action === "logout" || action === "stop" || action === "delete" ? action : "start"
+      )) || wahaUrl;
 
     if (action === "start") {
       const origin = req.nextUrl.origin;
-      const createRes = await fetchWithTimeout(`${wahaUrl}/api/sessions`, {
+      const createRes = await fetchWithTimeout(`${targetNodeUrl}/api/sessions`, {
         method: "POST",
         headers,
         body: JSON.stringify({
@@ -478,7 +485,7 @@ export async function POST(req: NextRequest) {
 
       if (createRes.status === 422 || createRes.status === 409) {
         const startRes = await fetchWithTimeout(
-          `${wahaUrl}/api/sessions/${encodeURIComponent(scopedSession)}/start?owner=${encodeURIComponent(ownerEmail)}`,
+          `${targetNodeUrl}/api/sessions/${encodeURIComponent(scopedSession)}/start?owner=${encodeURIComponent(ownerEmail)}`,
           {
             method: "POST",
             headers: buildWahaHeaders(apiKey, {}, ownerEmail),
@@ -494,14 +501,14 @@ export async function POST(req: NextRequest) {
 
     if (action === "logout" || action === "stop" || action === "delete") {
       await fetchWithTimeout(
-        `${wahaUrl}/api/sessions/${encodeURIComponent(scopedSession)}/logout?owner=${encodeURIComponent(ownerEmail)}`,
+        `${targetNodeUrl}/api/sessions/${encodeURIComponent(scopedSession)}/logout?owner=${encodeURIComponent(ownerEmail)}`,
         {
           method: "POST",
           headers: buildWahaHeaders(apiKey, {}, ownerEmail),
         }
       ).catch(() => {});
       await fetchWithTimeout(
-        `${wahaUrl}/api/sessions/${encodeURIComponent(scopedSession)}?owner=${encodeURIComponent(ownerEmail)}`,
+        `${targetNodeUrl}/api/sessions/${encodeURIComponent(scopedSession)}?owner=${encodeURIComponent(ownerEmail)}`,
         {
           method: "DELETE",
           headers: buildWahaHeaders(apiKey, {}, ownerEmail),

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { SESSION_COOKIE_NAME, verifySessionToken, verifyUserApiKey, getUserPlanInfo } from "@/lib/session";
+import { fetchAggregatedSystemStatus } from "@/lib/wahaNodes";
 
 export const maxDuration = 30;
 
@@ -46,46 +47,31 @@ export async function GET(req: NextRequest) {
     }
   }
 
-  // 2. Query VPS WAHA Orchestrator for Live Connected WhatsApp Info
-  const wahaBaseUrl = (process.env.WAHA_BASE_URL || "").trim().replace(/\/+$/, "");
-  const wahaApiKey = (process.env.WAHA_API_KEY || "").trim();
-
+  // 2. Query VPS WAHA Orchestrator Cluster for Live Connected WhatsApp Info
   let liveNumber: string | null = process.env.WAHA_CONNECTED_NUMBER || null;
   let livePhone: string | null = liveNumber ? `+${liveNumber.replace(/[^0-9]/g, "")}` : null;
   let isConnected = Boolean(liveNumber);
   let liveSession = "default";
   let livePushName: string | null = null;
+  let clusterWorkingCount = 0;
 
   if (isSandbox) {
     liveNumber = "6281234567890";
     livePhone = "+6281234567890";
     isConnected = true;
     livePushName = "PokoBot QA Enterprise";
-  } else if (wahaBaseUrl) {
+  } else {
     try {
-      const headers: Record<string, string> = {};
-      if (wahaApiKey) headers["X-Api-Key"] = wahaApiKey;
-      if (ownerEmail) headers["X-Owner-Email"] = ownerEmail;
-
-      const url = new URL(`${wahaBaseUrl}/api/system-status`);
-      if (ownerEmail) url.searchParams.set("owner", ownerEmail);
-
-      const res = await fetch(url.toString(), {
-        headers,
-        cache: "no-store",
-        signal: AbortSignal.timeout(5000),
-      });
-
-      if (res.ok) {
-        const data = await res.json();
-        if (data.connected && (data.connected_number || data.phone)) {
-          liveNumber =
-            data.connected_number || (data.phone ? data.phone.replace(/[^0-9]/g, "") : null);
-          livePhone = data.phone || (liveNumber ? `+${liveNumber}` : null);
-          isConnected = true;
-          liveSession = data.session || "default";
-          livePushName = data.push_name || null;
-        }
+      const agg = await fetchAggregatedSystemStatus(ownerEmail);
+      clusterWorkingCount = agg.working_count;
+      const data = agg.primary;
+      if (data && data.connected && (data.connected_number || data.phone)) {
+        liveNumber =
+          data.connected_number || (data.phone ? data.phone.replace(/[^0-9]/g, "") : null);
+        livePhone = data.phone || (liveNumber ? `+${liveNumber}` : null);
+        isConnected = true;
+        liveSession = data.session || "default";
+        livePushName = data.push_name || null;
       }
     } catch {
       // Non-blocking fallback to env or null
@@ -124,6 +110,7 @@ export async function GET(req: NextRequest) {
         connected_number: liveNumber,
         phone: livePhone,
         push_name: livePushName,
+        working_count: clusterWorkingCount,
         ai_provider: "PokoBot AI Engine",
         ai_model: "pokobot-v1-intelligence",
         auto_reply_enabled: true,

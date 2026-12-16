@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { SESSION_COOKIE_NAME, verifySessionToken, verifyUserApiKey } from "@/lib/session";
 import { scopeSessionForTenant } from "@/lib/tenant";
+import { getConfiguredWahaNodes, getWahaApiKey, resolveNodeForDispatch } from "@/lib/wahaNodes";
 
 const SANDBOX_QA_KEY = "pk_live_fluxy_pokobot_enterprise";
 
@@ -134,18 +135,18 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // 3. Forward strictly to server-configured WAHA Engine scoped to authenticated ownerEmail
-    const wahaBaseUrl = (process.env.WAHA_BASE_URL || "").trim().replace(/\/+$/, "");
-    const wahaApiKey = (process.env.WAHA_API_KEY || "").trim();
+    // 3. Forward strictly to the WAHA VPS node hosting this tenant's active session
+    const nodes = getConfiguredWahaNodes();
+    const wahaApiKey = getWahaApiKey();
 
     let wahaResponse: any = null;
     let deliveredVia = "WAHA Cloud Gateway";
 
-    const isLocalUrl = /^https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0)(:\d+)?/i.test(wahaBaseUrl);
-    if (!wahaBaseUrl || (isLocalUrl && process.env.VERCEL === "1")) {
+    if (nodes.length === 0) {
       deliveredVia = "PokoBot Cloud Queue (WAHA Cloud URL Belum Dikonfigurasi)";
     } else {
       const targetSession = scopeSessionForTenant(ownerEmail, session);
+      const wahaBaseUrl = (await resolveNodeForDispatch(ownerEmail, targetSession)) || nodes[0];
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), 8000);
 
