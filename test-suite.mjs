@@ -61,7 +61,7 @@ async function runTests() {
     const getData = await getRes.json();
     assert(getRes.status === 200, "GET /api/mcp returns HTTP 200");
     assert(getData.server.name === "pokobot-mcp-server", "MCP server name verified");
-    assert(Array.isArray(getData.tools) && getData.tools.length === 7, "MCP exposes 7 tools including file/image dispatch");
+    assert(Array.isArray(getData.tools) && getData.tools.length === 8, "MCP exposes 8 tools including groups and file/image dispatch");
     assert(Boolean(getData.clientsConfig.claudeDesktop), "Claude Desktop configuration provided");
     assert(Boolean(getData.clientsConfig.cursor), "Cursor IDE configuration provided");
 
@@ -82,7 +82,25 @@ async function runTests() {
       body: JSON.stringify({ jsonrpc: "2.0", id: 102, method: "tools/list" }),
     });
     const listData = await listRes.json();
-    assert(listData.result.tools.length === 7, "tools/list returned 7 tools");
+    assert(listData.result.tools.length === 8, "tools/list returned 8 tools");
+
+    // 3d-groups. MCP Tool Call: pokobot_list_whatsapp_groups
+    const callGroups = await fetch(`${BASE_URL}/api/mcp`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1029,
+        method: "tools/call",
+        params: {
+          name: "pokobot_list_whatsapp_groups",
+          arguments: { session: "default" },
+        },
+      }),
+    });
+    const callGroupsData = await callGroups.json();
+    assert(callGroups.status === 200, "Tool call 'pokobot_list_whatsapp_groups' returns 200");
+    assert(callGroupsData.result.content[0].text.includes("@g.us"), "Group list tool returns @g.us group JIDs");
 
     // 3e-file. MCP Tool Call: pokobot_send_whatsapp_file
     const callFile = await fetch(`${BASE_URL}/api/mcp`, {
@@ -240,6 +258,30 @@ async function runTests() {
       body: JSON.stringify({ chatId: "6281234567890@c.us", text: "Test auth" }),
     });
     assert(sendBadAuth.status === 401, "Invalid API key returns HTTP 401 Unauthorized");
+
+    // 4g. Group JID (@g.us) Preservation & /api/groups Endpoint
+    const sendGroupRes = await fetch(`${BASE_URL}/api/sendText`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: "Bearer pk_live_fluxy_pokobot_enterprise",
+      },
+      body: JSON.stringify({
+        chatId: "120363000000000001@g.us",
+        text: "Group Broadcast QA Ping",
+        session: "default",
+      }),
+    });
+    const sendGroupData = await sendGroupRes.json();
+    assert(sendGroupRes.status === 200, "POST /api/sendText accepts @g.us group target");
+    assert(sendGroupData.destination === "120363000000000001@g.us", "Group @g.us JID preserved without @c.us rewrite");
+
+    const groupsApiRes = await fetch(`${BASE_URL}/api/groups`, {
+      headers: { Authorization: "Bearer pk_live_fluxy_pokobot_enterprise" },
+    });
+    const groupsApiData = await groupsApiRes.json();
+    assert(groupsApiRes.status === 200 && groupsApiData.status === true, "GET /api/groups returns 200 with status: true");
+    assert(Array.isArray(groupsApiData.groups) && groupsApiData.groups[0]?.id?.endsWith("@g.us"), "GET /api/groups returns @g.us group entries");
   } catch (err) {
     assert(false, "/api/sendText Suite network error", err.message);
   }

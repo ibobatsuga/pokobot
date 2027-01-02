@@ -281,3 +281,100 @@ export async function fetchAggregatedSystemStatus(ownerEmail?: string | null) {
     devices: allDevices,
   };
 }
+
+export interface WhatsAppGroupItem {
+  id: string;
+  name: string;
+  participantsCount?: number;
+  announce?: boolean;
+  isCommunity?: boolean;
+}
+
+/**
+ * Lists or force-refreshes WhatsApp groups for a tenant's active session on the resolved VPS node.
+ */
+export async function fetchTenantWhatsAppGroups(params: {
+  ownerEmail: string;
+  scopedSession: string;
+  refresh?: boolean;
+  timeoutMs?: number;
+}): Promise<{
+  ok: boolean;
+  statusCode: number;
+  cached?: boolean;
+  throttled?: boolean;
+  updatedAt?: string | null;
+  count: number;
+  groups: WhatsAppGroupItem[];
+  detail?: string;
+  error?: string;
+}> {
+  const cleanOwner = params.ownerEmail.trim().toLowerCase();
+  const wahaUrl = await resolveNodeForDispatch(cleanOwner, params.scopedSession);
+  if (!wahaUrl) {
+    return {
+      ok: false,
+      statusCode: 503,
+      count: 0,
+      groups: [],
+      error: "Layanan WhatsApp Cloud belum dikonfigurasi.",
+    };
+  }
+
+  const headers = buildWahaHeaders(cleanOwner, params.refresh ? { "Content-Type": "application/json" } : {});
+  const timeoutMs = params.timeoutMs ?? (params.refresh ? 15000 : 10000);
+  const endpoint = params.refresh
+    ? `${wahaUrl}/api/${encodeURIComponent(params.scopedSession)}/groups/fetch`
+    : `${wahaUrl}/api/${encodeURIComponent(params.scopedSession)}/groups`;
+
+  const controller = new AbortController();
+  const id = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(endpoint, {
+      method: params.refresh ? "POST" : "GET",
+      headers,
+      signal: controller.signal,
+      cache: "no-store",
+    });
+    const payload = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      return {
+        ok: false,
+        statusCode: res.status,
+        count: 0,
+        groups: [],
+        error: payload?.error || `Gateway WAHA mengembalikan status ${res.status}`,
+      };
+    }
+
+    const groups: WhatsAppGroupItem[] = Array.isArray(payload?.groups)
+      ? payload.groups
+      : Array.isArray(payload?.data)
+        ? payload.data
+        : [];
+
+    return {
+      ok: true,
+      statusCode: 200,
+      cached: Boolean(payload?.cached),
+      throttled: Boolean(payload?.throttled),
+      updatedAt: payload?.updatedAt || null,
+      count: groups.length,
+      groups,
+      detail: payload?.detail,
+    };
+  } catch (err: any) {
+    return {
+      ok: false,
+      statusCode: err?.name === "AbortError" ? 504 : 502,
+      count: 0,
+      groups: [],
+      error:
+        err?.name === "AbortError"
+          ? "Gateway WAHA timeout saat mengambil daftar grup WhatsApp."
+          : err?.message || "Gagal menghubungi gateway WhatsApp.",
+    };
+  } finally {
+    clearTimeout(id);
+  }
+}

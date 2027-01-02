@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { SESSION_COOKIE_NAME, verifySessionToken, verifyUserApiKey } from "@/lib/session";
 import { scopeSessionForTenant } from "@/lib/tenant";
-import { resolveNodeForDispatch } from "@/lib/wahaNodes";
+import { resolveNodeForDispatch, fetchTenantWhatsAppGroups } from "@/lib/wahaNodes";
 
 export const maxDuration = 30;
 
@@ -23,7 +23,8 @@ const POKOBOT_MCP_TOOLS = [
       properties: {
         phone: {
           type: "string",
-          description: "Nomor WhatsApp tujuan dengan format internasional (contoh: 6281234567890).",
+          description:
+            "Nomor WhatsApp tujuan (contoh: 6281234567890) atau Group ID WhatsApp (contoh: 120363xxx@g.us dari pokobot_list_whatsapp_groups).",
         },
         message: {
           type: "string",
@@ -47,7 +48,8 @@ const POKOBOT_MCP_TOOLS = [
       properties: {
         phone: {
           type: "string",
-          description: "Nomor WhatsApp tujuan dengan format internasional (contoh: 6281234567890).",
+          description:
+            "Nomor WhatsApp tujuan (contoh: 6281234567890) atau Group ID WhatsApp (contoh: 120363xxx@g.us dari pokobot_list_whatsapp_groups).",
         },
         fileUrl: {
           type: "string",
@@ -78,6 +80,27 @@ const POKOBOT_MCP_TOOLS = [
         },
       },
       required: ["phone"],
+    },
+  },
+  {
+    name: "pokobot_list_whatsapp_groups",
+    description:
+      "Mengambil daftar grup WhatsApp beserta Group ID (@g.us) yang diikuti oleh nomor WhatsApp aktif. Gunakan ID berakhiran @g.us ke parameter 'phone' pada pokobot_send_whatsapp_message atau pokobot_send_whatsapp_file untuk mengirim pesan/file ke grup.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        refresh: {
+          type: "boolean",
+          description:
+            "Set true hanya jika baru bergabung ke grup baru atau daftar grup masih kosong (jangan dipanggil berulang kali untuk menghindari rate-limit WhatsApp).",
+          default: false,
+        },
+        session: {
+          type: "string",
+          description: "Nama session WAHA yang digunakan (default: 'default').",
+          default: "default",
+        },
+      },
     },
   },
   {
@@ -631,6 +654,94 @@ export async function POST(request: NextRequest) {
                   {
                     type: "text",
                     text: `[PokoBot WAHA] File/Gambar WhatsApp${ownerEmail ? "" : " (sandbox mode)"} '${resolvedFile.filename || "media"}' (${resolvedFile.mimetype || "auto"}) berhasil dikirim ke ${targetPhone} via session '${session}'${caption ? ` dengan caption: "${caption}"` : ""}.`,
+                  },
+                ],
+              },
+            },
+            { headers: CORS_HEADERS }
+          );
+        }
+
+        case "pokobot_list_whatsapp_groups": {
+          const session = String(toolArgs.session || "default");
+          const refresh = Boolean(toolArgs.refresh);
+
+          if (!ownerEmail) {
+            return NextResponse.json(
+              {
+                jsonrpc: "2.0",
+                id,
+                result: {
+                  content: [
+                    {
+                      type: "text",
+                      text: JSON.stringify(
+                        {
+                          mode: "sandbox",
+                          groups: [
+                            {
+                              id: "120363000000000001@g.us",
+                              name: "Grup Simulasi PokoBot",
+                              participantsCount: 12,
+                            },
+                          ],
+                          note: "Gunakan Personal API Key (pk_user_...) di header Authorization/X-Api-Key untuk mengambil daftar grup WhatsApp asli Anda.",
+                        },
+                        null,
+                        2
+                      ),
+                    },
+                  ],
+                },
+              },
+              { headers: CORS_HEADERS }
+            );
+          }
+
+          const scoped = scopeSessionForTenant(ownerEmail, session);
+          const groupRes = await fetchTenantWhatsAppGroups({
+            ownerEmail,
+            scopedSession: scoped,
+            refresh,
+          });
+
+          if (!groupRes.ok) {
+            return NextResponse.json(
+              {
+                jsonrpc: "2.0",
+                id,
+                error: {
+                  code: -32000,
+                  message: groupRes.error || "Gagal mengambil daftar grup WhatsApp.",
+                },
+              },
+              {
+                status: groupRes.statusCode >= 400 && groupRes.statusCode < 500 ? groupRes.statusCode : 502,
+                headers: CORS_HEADERS,
+              }
+            );
+          }
+
+          return NextResponse.json(
+            {
+              jsonrpc: "2.0",
+              id,
+              result: {
+                content: [
+                  {
+                    type: "text",
+                    text: JSON.stringify(
+                      {
+                        session,
+                        cached: groupRes.cached,
+                        throttled: groupRes.throttled,
+                        updatedAt: groupRes.updatedAt,
+                        count: groupRes.count,
+                        groups: groupRes.groups,
+                      },
+                      null,
+                      2
+                    ),
                   },
                 ],
               },

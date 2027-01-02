@@ -33,6 +33,7 @@ export async function GET(request: Request) {
                     chatId: {
                       type: "string",
                       example: "6281234567890@c.us",
+                      description: "Nomor WhatsApp (628xxx@c.us) atau Group JID (120363xxx@g.us)",
                     },
                     text: {
                       type: "string",
@@ -112,6 +113,30 @@ export async function GET(request: Request) {
           responses: {
             "200": {
               description: "File dispatched successfully",
+            },
+          },
+        },
+      },
+      "/api/groups": {
+        get: {
+          summary: "Get cached WhatsApp groups list (returns @g.us group IDs)",
+          operationId: "getWhatsAppGroups",
+          parameters: [
+            { name: "session", in: "query", schema: { type: "string", default: "default" } },
+            { name: "refresh", in: "query", schema: { type: "boolean", default: false } },
+          ],
+          responses: {
+            "200": {
+              description: "List of joined WhatsApp groups with id (@g.us) and name",
+            },
+          },
+        },
+        post: {
+          summary: "Sync & refresh WhatsApp group list from active device",
+          operationId: "fetchWhatsAppGroups",
+          responses: {
+            "200": {
+              description: "Synchronized WhatsApp groups list",
             },
           },
         },

@@ -8,6 +8,7 @@ import {
 } from "@/lib/tenant";
 import {
   fetchAllOwnerSessions,
+  fetchTenantWhatsAppGroups,
   getConfiguredWahaNodes,
   getWahaApiKey,
   resolveNodeForSessionAction,
@@ -369,6 +370,49 @@ export async function GET(req: NextRequest) {
       );
     }
 
+    // 3. LIST CACHED WHATSAPP GROUPS FOR AUTHENTICATED TENANT
+    if (action === "groups") {
+      if (!user?.email) {
+        return NextResponse.json(
+          {
+            configured: true,
+            connected: false,
+            error: "Silakan login terlebih dahulu untuk mengambil daftar grup WhatsApp.",
+            groups: [],
+          },
+          { status: 401, headers: CORS_HEADERS }
+        );
+      }
+
+      const ownerEmail = user.email.toLowerCase();
+      const scopedSession = scopeSessionForTenant(ownerEmail, session);
+      const refresh =
+        req.nextUrl.searchParams.get("refresh") === "1" ||
+        req.nextUrl.searchParams.get("refresh") === "true";
+
+      const res = await fetchTenantWhatsAppGroups({
+        ownerEmail,
+        scopedSession,
+        refresh,
+      });
+
+      return NextResponse.json(
+        {
+          configured: true,
+          connected: res.ok,
+          ok: res.ok,
+          session,
+          cached: res.cached,
+          throttled: res.throttled,
+          updatedAt: res.updatedAt,
+          count: res.count,
+          groups: res.groups,
+          error: res.error || null,
+        },
+        { status: res.ok ? 200 : res.statusCode, headers: CORS_HEADERS }
+      );
+    }
+
     return NextResponse.json({ error: "Action tidak dikenal" }, { status: 400, headers: CORS_HEADERS });
   } catch (error: any) {
     if (action === "qr") {
@@ -515,6 +559,29 @@ export async function POST(req: NextRequest) {
         }
       ).catch(() => {});
       return NextResponse.json({ ok: true, status: "STOPPED" }, { headers: CORS_HEADERS });
+    }
+
+    if (action === "fetch_groups") {
+      const res = await fetchTenantWhatsAppGroups({
+        ownerEmail,
+        scopedSession,
+        refresh: true,
+      });
+      return NextResponse.json(
+        {
+          ok: res.ok,
+          status: res.ok,
+          session,
+          cached: res.cached,
+          throttled: res.throttled,
+          updatedAt: res.updatedAt,
+          count: res.count,
+          groups: res.groups,
+          detail: res.detail,
+          error: res.error || null,
+        },
+        { status: res.ok ? 200 : res.statusCode, headers: CORS_HEADERS }
+      );
     }
 
     return NextResponse.json({ error: "Unknown action" }, { status: 400, headers: CORS_HEADERS });
